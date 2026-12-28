@@ -1,211 +1,251 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient"; // ถ้า export แบบ default ให้ใช้ import supabase from ...
+import { unlockAudio, playTick, playWin, launchConfetti } from "@/lib/effects";
+
+// หน้าจอแสดงผลสำหรับโปรเจกเตอร์: ไม่มีปุ่มควบคุม ฟังคำสั่งจากหน้า /control แบบเรียลไทม์
+const CHANNEL = "lucky-draw"; // ต้องตรงกับหน้า /control
 
 export default function DisplayPage() {
-  // ---------- state ----------
-  const [prizes, setPrizes] = useState([]);
-  const [participants, setParticipants] = useState([]);
-  const [logs, setLogs] = useState([]); // ผู้ชนะล่าสุด
-  const [prizeId, setPrizeId] = useState("");
-  const [spinning, setSpinning] = useState(false);
-  const [shown, setShown] = useState("พร้อมสุ่ม"); // ชื่อที่วิ่งบนจอระหว่างสุ่ม
-  const [winner, setWinner] = useState(null); // ผลสุ่มจริงจากฐานข้อมูล
-  const [msg, setMsg] = useState("");
+  const [started, setStarted] = useState(false); // กดเริ่มแล้วหรือยัง (ปลดล็อกเสียง + เต็มจอ)
+  const [connected, setConnected] = useState(false);
+  const [phase, setPhase] = useState("idle"); // idle | spinning | winner
+  const [prize, setPrize] = useState(null);
+  const [shown, setShown] = useState("");
+  const [winner, setWinner] = useState(null);
+  const [history, setHistory] = useState([]); // ผู้ชนะในรอบการใช้งานนี้
 
-  // ---------- โหลดข้อมูล ----------
-  async function loadAll() {
-    const [p, a, l] = await Promise.all([
-      supabase.from("prizes").select("*").order("created_at"),
-      supabase.from("participants").select("*"),
-      supabase
-        .from("draw_logs")
-        .select("id, drawn_at, participants(full_name), prizes(title)")
-        .order("drawn_at", { ascending: false })
-        .limit(5),
-    ]);
-    const err = p.error || a.error || l.error;
-    if (err) return setMsg(err.message);
-    setPrizes(p.data);
-    setParticipants(a.data);
-    setLogs(l.data);
-    // เลือกรางวัลแรกที่ยังเหลือเป็นค่าเริ่มต้น
-    setPrizeId((cur) => cur || p.data.find((x) => x.remaining_quantity > 0)?.id || "");
-  }
+  const canvasRef = useRef(null);
+  const timerRef = useRef(null);
+  const safetyRef = useRef(null);
+  const stopConfettiRef = useRef(null);
+  const spinIdRef = useRef(0); // ใช้ยกเลิกงานเก่าเมื่อมีคำสั่งใหม่เข้ามา
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    const stopSpin = () => {
+      clearInterval(timerRef.current);
+      clearTimeout(safetyRef.current);
+    };
 
-  const pool = participants.filter((p) => !p.is_won); // คนที่ยังมีสิทธิ์
-  const prize = prizes.find((p) => p.id === prizeId);
+    // ---- ได้รับคำสั่ง "เริ่มสุ่ม": ให้ชื่อวิ่งสลับบนจอ ----
+    async function onSpin(p) {
+      stopSpin();
+      stopConfettiRef.current?.();
+      const id = ++spinIdRef.current;
+      setPrize({ title: p.prizeTitle, description: p.prizeDescription });
+      setWinner(null);
+      setShown("…");
+      setPhase("spinning");
 
-  // ---------- สุ่มรางวัล ----------
-  async function draw() {
-    setMsg("");
-    setWinner(null);
+      const { data } = await supabase
+        .from("participants")
+        .select("full_name")
+        .eq("is_won", false);
+      if (id !== spinIdRef.current) return; // มีคำสั่งใหม่เข้ามาระหว่างโหลดรายชื่อ
 
-    // ตรวจสอบก่อนสุ่ม (เหมือนเช็ก stock ในหน้า POS)
-    if (!prize) return setMsg("กรุณาเลือกรางวัล");
-    if (prize.remaining_quantity <= 0) return setMsg("รางวัลนี้หมดแล้ว");
-    if (pool.length === 0) return setMsg("ไม่มีผู้เข้าร่วมที่ยังไม่ได้รางวัล");
+      const names = data?.length ? data.map((r) => r.full_name) : ["…"];
+      let n = 0;
+      timerRef.current = setInterval(() => {
+        setShown(names[Math.floor(Math.random() * names.length)]);
+        if (n++ % 3 === 0) playTick();
+      }, 70);
 
-    setSpinning(true);
-
-    // ให้ชื่อวิ่งสลับบนจอ เพื่อสร้างบรรยากาศ (ผลจริงมาจากฐานข้อมูล)
-    const timer = setInterval(() => {
-      setShown(pool[Math.floor(Math.random() * pool.length)].full_name);
-    }, 70);
-
-    // เรียกฟังก์ชันสุ่มใน Postgres พร้อมหน่วงอย่างน้อย 3.5 วินาที
-    const [{ data, error }] = await Promise.all([
-      supabase.rpc("draw_prize", { p_prize_id: prizeId }),
-      new Promise((r) => setTimeout(r, 3500)),
-    ]);
-
-    clearInterval(timer);
-    setSpinning(false);
-
-    if (error) {
-      setShown("พร้อมสุ่ม");
-      const known = {
-        PRIZE_EMPTY: "รางวัลนี้หมดแล้ว",
-        NO_PARTICIPANTS: "ไม่มีผู้เข้าร่วมที่ยังไม่ได้รางวัล",
-        PRIZE_NOT_FOUND: "ไม่พบรางวัลนี้",
-      };
-      const key = Object.keys(known).find((k) => error.message.includes(k));
-      return setMsg(key ? known[key] : error.message);
+      // กันจอค้าง: ถ้า 20 วินาทียังไม่มีผล ให้กลับสู่สถานะรอ
+      safetyRef.current = setTimeout(() => {
+        stopSpin();
+        setPhase("idle");
+      }, 20000);
     }
 
-    setWinner(data[0]);
-    setShown(data[0].out_full_name);
-    loadAll(); // อัปเดตจำนวนคงเหลือและรายชื่อผู้ชนะ
+    // ---- ได้รับ "ผู้ชนะ": หยุดชื่อ ประกาศ เล่นเสียงและพลุ ----
+    function onWinner(p) {
+      stopSpin();
+      spinIdRef.current++;
+      setPrize({ title: p.prizeTitle, description: p.prizeDescription });
+      setShown(p.name);
+      setWinner({ name: p.name, ticket: p.ticket });
+      setPhase("winner");
+      setHistory((h) =>
+        h[0]?.name === p.name && h[0]?.prize === p.prizeTitle
+          ? h // ส่งผลซ้ำ ไม่ต้องเพิ่มรายการ
+          : [{ name: p.name, prize: p.prizeTitle }, ...h].slice(0, 4)
+      );
+      playWin();
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!calm && canvasRef.current) {
+        stopConfettiRef.current?.();
+        stopConfettiRef.current = launchConfetti(canvasRef.current);
+      }
+    }
+
+    // ---- สุ่มไม่สำเร็จ: กลับสู่สถานะรอ ----
+    function onReset() {
+      stopSpin();
+      spinIdRef.current++;
+      setPhase("idle");
+    }
+
+    const ch = supabase
+      .channel(CHANNEL)
+      .on("broadcast", { event: "spin" }, ({ payload }) => onSpin(payload))
+      .on("broadcast", { event: "winner" }, ({ payload }) => onWinner(payload))
+      .on("broadcast", { event: "reset" }, () => onReset())
+      .subscribe((status) => setConnected(status === "SUBSCRIBED"));
+
+    return () => {
+      stopSpin();
+      stopConfettiRef.current?.();
+      supabase.removeChannel(ch);
+    };
+  }, []);
+
+  // ---- กดครั้งแรก: ปลดล็อกเสียงและเปิดเต็มจอ ----
+  function begin() {
+    unlockAudio();
+    document.documentElement.requestFullscreen?.()?.catch(() => {});
+    setStarted(true);
   }
 
-  // ---------- เต็มจอ ----------
-  function fullscreen() {
-    document.documentElement.requestFullscreen?.();
-  }
-
-  // ---------- ส่วนแสดงผล ----------
   return (
-    <main style={s.page}>
-      {/* animation ตอนประกาศผู้ชนะ */}
-      <style>{`
-        @keyframes pop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.08) } 100% { transform: scale(1); opacity: 1 } }
-        @media (prefers-reduced-motion: reduce) { * { animation: none !important } }
-      `}</style>
+    <main className="stage">
+      <style>{css}</style>
+      <canvas ref={canvasRef} className="confetti" />
 
-      {/* แถบควบคุม (ผู้จัดงานใช้) */}
-      <div style={s.bar}>
-        <select
-          style={s.select}
-          value={prizeId}
-          onChange={(e) => setPrizeId(e.target.value)}
-          disabled={spinning}
-        >
-          {prizes.map((p) => (
-            <option key={p.id} value={p.id} disabled={p.remaining_quantity <= 0}>
-              {p.title} (เหลือ {p.remaining_quantity})
-            </option>
-          ))}
-        </select>
-        <button style={s.btnMain} onClick={draw} disabled={spinning || !prizeId}>
-          {spinning ? "กำลังสุ่ม..." : "สุ่มเลย"}
+      {/* หน้าจอเริ่มต้น: ต้องแตะหนึ่งครั้งเพื่อให้เบราว์เซอร์อนุญาตเสียง */}
+      {!started && (
+        <button className="start" onClick={begin}>
+          <span className="start-title">แตะเพื่อเริ่มแสดงผล</span>
+          <span className="start-sub">เปิดเต็มจอและเสียงประกอบ</span>
+          <span className="start-status">
+            {connected ? "เชื่อมต่อแล้ว" : "กำลังเชื่อมต่อ…"}
+          </span>
         </button>
-        <button style={s.btnGhost} onClick={fullscreen}>เต็มจอ</button>
+      )}
+
+      <header className="head">
+        <p className="prize">{prize?.title ?? "Lucky Draw"}</p>
+        {prize?.description && <p className="desc">{prize.description}</p>}
+      </header>
+
+      {/* ตั๋วจับรางวัล: ชื่อวิ่งบนตั๋ว เมื่อได้ผู้ชนะตั๋วจะเปลี่ยนเป็นสีทอง */}
+      <div
+        className={`ticket ${phase}`}
+        key={phase === "winner" ? `${winner?.ticket}-${winner?.name}` : "ticket"}
+      >
+        <div className="ticket-main">
+          <div className="name">{phase === "idle" ? "รอเริ่มสุ่ม" : shown}</div>
+        </div>
+        <div className="ticket-stub">
+          <span className="stub-label">บัตรหมายเลข</span>
+          <strong className="stub-code">{winner?.ticket ?? "···"}</strong>
+        </div>
       </div>
 
-      {/* เวทีหลัก */}
-      <section style={s.stage}>
-        <p style={s.prize}>{prize ? prize.title : "—"}</p>
-        {prize?.description && <p style={s.desc}>{prize.description}</p>}
-
-        <div
-          key={winner ? winner.out_participant_id : "idle"}
-          style={{
-            ...s.name,
-            color: winner ? "#ffd54a" : "#fffbf0",
-            animation: winner ? "pop .6s ease-out" : "none",
-          }}
-        >
-          {shown}
-        </div>
-
-        {winner && <p style={s.ticket}>บัตรหมายเลข {winner.out_ticket_code}</p>}
-        {msg && <p style={s.error}>{msg}</p>}
-        <p style={s.muted}>
-          ผู้มีสิทธิ์ที่เหลือ {pool.length} คน
-        </p>
-      </section>
-
-      {/* ผู้ชนะล่าสุด */}
-      <section style={s.footer}>
-        <strong>ผู้โชคดีล่าสุด</strong>
-        {logs.length === 0 && <span style={s.muted}> ยังไม่มี</span>}
-        <ul style={s.list}>
-          {logs.map((l) => (
-            <li key={l.id}>
-              {l.participants?.full_name} — {l.prizes?.title}
-            </li>
-          ))}
-        </ul>
-      </section>
+      <footer className="foot">
+        {history.length > 0 && (
+          <>
+            <span className="foot-title">ผู้โชคดีล่าสุด</span>
+            <ul>
+              {history.map((h, i) => (
+                <li key={i}>
+                  {h.name} · {h.prize}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </footer>
     </main>
   );
 }
 
-// ---------- style (ออกแบบให้อ่านง่ายบนจอใหญ่) ----------
-const s = {
-  page: {
-    minHeight: "100vh",
-    display: "flex",
-    flexDirection: "column",
-    background: "#161a33",
-    color: "#fffbf0",
-    fontFamily: "sans-serif",
-  },
-  bar: { display: "flex", gap: 12, padding: 16, justifyContent: "center" },
-  select: { padding: "10px 14px", fontSize: 18, borderRadius: 6, minWidth: 260 },
-  btnMain: {
-    padding: "10px 28px",
-    fontSize: 18,
-    background: "#e4405f",
-    color: "#fff",
-    border: "none",
-    borderRadius: 6,
-    cursor: "pointer",
-  },
-  btnGhost: {
-    padding: "10px 18px",
-    fontSize: 16,
-    background: "transparent",
-    color: "#fffbf0",
-    border: "1px solid #fffbf066",
-    borderRadius: 6,
-    cursor: "pointer",
-  },
-  stage: {
-    flex: 1,
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
-    textAlign: "center",
-    padding: 24,
-  },
-  prize: { fontSize: "clamp(28px, 4vw, 56px)", margin: 0 },
-  desc: { fontSize: "clamp(16px, 2vw, 28px)", opacity: 0.7, margin: "4px 0 0" },
-  name: {
-    fontSize: "clamp(48px, 10vw, 160px)",
-    fontWeight: 700,
-    margin: "32px 0 8px",
-    lineHeight: 1.1,
-  },
-  ticket: { fontSize: "clamp(20px, 2.5vw, 36px)", margin: 0 },
-  error: { color: "#ff9aa9", fontSize: 24 },
-  muted: { opacity: 0.6, fontSize: 18 },
-  footer: { padding: "12px 24px 24px", fontSize: 18 },
-  list: { listStyle: "none", display: "flex", gap: 24, flexWrap: "wrap", padding: 0, margin: "8px 0 0" },
-};
+// ---------- style (ออกแบบสำหรับจอใหญ่ ตัวอักษรขยายตามขนาดหน้าจอ) ----------
+const css = `
+  .stage {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(16px, 3vh, 40px);
+    padding: 24px;
+    box-sizing: border-box;
+    background: #161a33;
+    color: #fff6dd;
+    font-family: var(--font-kanit), sans-serif;
+    overflow: hidden;
+  }
+  .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+  .head { text-align: center; }
+  .prize { margin: 0; font-size: clamp(32px, 5vw, 84px); font-weight: 700; }
+  .desc { margin: 6px 0 0; font-size: clamp(18px, 2.2vw, 36px); opacity: .7; }
+
+  .ticket {
+    display: grid;
+    grid-template-columns: 1fr clamp(150px, 18vw, 340px);
+    width: min(94vw, 1500px);
+    background: #fff6dd;
+    color: #161a33;
+    border-radius: 28px;
+    transition: background .4s;
+  }
+  .ticket.spinning .name { opacity: .8; }
+  .ticket.winner { background: #ffd54a; animation: pop .7s ease-out; }
+  .ticket-main {
+    display: flex; align-items: center; justify-content: center;
+    padding: clamp(24px, 5vh, 72px) clamp(16px, 3vw, 56px);
+    min-width: 0;
+  }
+  .name {
+    font-size: clamp(44px, 9vw, 150px);
+    font-weight: 700;
+    line-height: 1.15;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  /* ส่วนขาด (stub) ของตั๋ว มีรอยเจาะครึ่งวงกลมบนและล่างตรงเส้นประ */
+  .ticket-stub {
+    position: relative;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px;
+    border-left: 4px dashed rgba(22, 26, 51, .3);
+    padding: 16px;
+  }
+  .ticket-stub::before, .ticket-stub::after {
+    content: "";
+    position: absolute;
+    left: -30px;
+    width: 56px; height: 56px;
+    border-radius: 50%;
+    background: #161a33;
+  }
+  .ticket-stub::before { top: -28px; }
+  .ticket-stub::after { bottom: -28px; }
+  .stub-label { font-size: clamp(14px, 1.4vw, 24px); opacity: .7; }
+  .stub-code { font-size: clamp(32px, 4.5vw, 80px); }
+
+  .foot { min-height: 60px; text-align: center; font-size: clamp(14px, 1.5vw, 24px); opacity: .75; }
+  .foot ul { list-style: none; display: flex; gap: 28px; flex-wrap: wrap; justify-content: center; padding: 0; margin: 6px 0 0; }
+  .foot-title { font-weight: 600; }
+
+  .start {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    background: #161a33; color: #fff6dd; border: none; cursor: pointer;
+    font-family: var(--font-kanit), sans-serif;
+  }
+  .start:focus-visible { outline: 4px solid #ffd54a; outline-offset: -12px; }
+  .start-title { font-size: clamp(36px, 6vw, 88px); font-weight: 700; }
+  .start-sub { font-size: clamp(18px, 2vw, 32px); opacity: .75; }
+  .start-status { font-size: 18px; opacity: .5; margin-top: 24px; }
+
+  @keyframes pop {
+    0% { transform: scale(.7); opacity: .4; }
+    70% { transform: scale(1.05); opacity: 1; }
+    100% { transform: scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ticket.winner { animation: none; }
+  }
+`;
