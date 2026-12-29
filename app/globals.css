@@ -2,7 +2,40 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ไม่เปิด preflight ของ Tailwind เพื่อไม่ให้หน้าเดิมเพี้ยน จึงตั้ง box-sizing เองตรงนี้ */
+/* ไม่เปิด preflight ของ Tailwind เพื่อไม่ให้หน้าเดิมเพี้ยน จึงตั้งค่าพื้นฐานเองตรงนี้ */
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+/* ฟอนต์: Noto Sans Thai + Noto Sans Lao (ตัวแปรถูกกำหนดที่ <body> ใน layout.js) */
+body {
+  font-family: var(--font-thai), var(--font-lao), system-ui, sans-serif;
+}
+button, input, select, textarea {
+  font-family: inherit;
+}
+
+/* ปุ่มสลับภาษา LA / TH / EN ใช้ร่วมทุกหน้า */
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.lang-switch button {
+  padding: 7px 11px;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.lang-switch button[aria-pressed="true"] {
+  background: #5b4bc4;
+  color: #fff;
+}
+.lang-switch button:focus-visible {
+  outline: 3px solid #b9b0f3;
+  outline-offset: -3px;
 }
