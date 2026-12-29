@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ไม่เปิด preflight ของ Tailwind เพื่อไม่ให้หน้าเดิมเพี้ยน จึงตั้ง box-sizing เองตรงนี้ */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
