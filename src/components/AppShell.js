@@ -1,3 +1,4 @@
+// ===== PATH: src/components/AppShell.js  [แทนที่ไฟล์เดิม] =====
 "use client";
 
 import { useEffect, useState } from "react";
