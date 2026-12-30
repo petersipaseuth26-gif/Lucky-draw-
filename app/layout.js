@@ -1,3 +1,4 @@
+// ===== PATH: app/layout.js  [แทนที่ไฟล์เดิม] =====
 import "./globals.css";
 import { Noto_Sans_Lao, Noto_Sans_Thai } from "next/font/google";
 import AppShell from "@/components/AppShell";
